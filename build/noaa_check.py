@@ -2,7 +2,7 @@
 
 Reports, for each NOAA baseline observatory, the last month of the official annual release, the last month from the
 near-real-time (NRT) hourly files, and how far behind the NRT data are. Writes a Markdown table to the GitHub job
-summary and a warning annotation for any site whose NRT data are more than two months old.
+summary and a warning annotation for any series more than two months old.
 Usage: python3 noaa_check.py <dashboard-single.html> [data dir]"""
 import os, re, sys, json, gzip, base64, datetime as dt
 page = sys.argv[1]; D = sys.argv[2] if len(sys.argv) > 2 else 'data'
@@ -11,8 +11,8 @@ m = re.search(r'<script id="d-st" type="application/json" data-gz="1">(.*?)</scr
 st = json.loads(gzip.decompress(base64.b64decode(m.group(1))))
 today = dt.date.today(); ym = lambda y, mo: f'{y}-{mo:02d}'
 def months_behind(y, mo): return (today.year - y) * 12 + today.month - mo
-def nrt_last(site):
-    f = f'{D}/noaa_obs/nrt_co2_{site}.txt'
+def nrt_last(site, gas='co2'):
+    f = f'{D}/noaa_obs/nrt_{gas}_{site}.txt'
     if not os.path.exists(f): return None
     last = None
     for line in open(f):
@@ -27,11 +27,11 @@ for s in sorted(st.get('noaaobs', []), key=lambda x: x['id']):
         off_end = ym(*off[-1][:2]) if off else '—'
         lag = months_behind(y, mo)
         rows.append(f"| {s['id']} | {s['name']} | {gas.upper()} | {off_end} | {ym(y, mo)} | {v} | {d.get('anom')} | {lag} | "
-                    f"{nrt_last(s['id']) if gas == 'co2' else 'no NRT release'} |")
-        if gas == 'co2' and lag > 2: warn.append(f"{s['id']} CO2 latest month {ym(y, mo)} is {lag} months old")
+                    f"{nrt_last(s['id'], gas) or '—'} |")
+        if lag > 2: warn.append(f"{s['id']} {gas.upper()} latest month {ym(y, mo)} is {lag} months old")
 md = ['## NOAA baseline observatories — monthly check, ' + today.isoformat(), '',
       '| Site | Name | Gas | Official release to | Latest month shown | Value | vs 5-yr mean | Months behind | Last NRT hour |',
-      '|---|---|---|---|---|---|---|---|---|'] + rows + ['', ('**Warnings:** ' + '; '.join(warn)) if warn else 'All CO₂ series are within two months of today.']
+      '|---|---|---|---|---|---|---|---|---|'] + rows + ['', ('**Warnings:** ' + '; '.join(warn)) if warn else 'All series are within two months of today.']
 out = '\n'.join(md); print(out)
 if os.environ.get('GITHUB_STEP_SUMMARY'): open(os.environ['GITHUB_STEP_SUMMARY'], 'a').write(out + '\n')
 for w in warn: print(f'::warning::{w}')

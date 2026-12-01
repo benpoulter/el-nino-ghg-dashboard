@@ -74,8 +74,9 @@ def step_noaa():
     os.makedirs(f'{D}/noaa_obs',exist_ok=True)
     for gas in ('co2','ch4'):
         for st in ('brw','mlo','mko','smo','spo'): sh(f'curl -s -o {D}/noaa_obs/{gas}_{st}.txt https://gml.noaa.gov/aftp/data/trace_gases/{gas}/in-situ/surface/txt/{gas}_{st}_surface-insitu_1_ccgg_MonthlyData.txt')
-    for st in ('BRW','MLO','MKO','SMO','SPO'):   # near-real-time hourly CO2 (preliminary; ~1-2 day latency)
-        sh(f'curl -s -o {D}/noaa_obs/nrt_co2_{st}.txt https://gml.noaa.gov/aftp/data/trace_gases/co2/in-situ/surface/nrt/co2_{st}_surface-insitu_1_ccgg_HourlyData_nrt.txt')
+    for gas in ('co2','ch4'):   # near-real-time hourly CO2 and CH4 (preliminary; released monthly)
+        for st in ('BRW','MLO','MKO','SMO','SPO'):
+            sh(f'curl -s -o {D}/noaa_obs/nrt_{gas}_{st}.txt https://gml.noaa.gov/aftp/data/trace_gases/{gas}/in-situ/surface/nrt/{gas}_{st}_surface-insitu_1_ccgg_HourlyData_nrt.txt')
 
 # ---------------- ICOS (CO2, CH4) via SPARQL + anonymous /cpb ----------------
 Q_ST='''prefix cpmeta: <http://meta.icos-cp.eu/ontologies/cpmeta/>
@@ -222,28 +223,30 @@ def step_stations():
     obs={}
     for gas in ('co2','ch4'):
         for st in ('brw','mlo','mko','smo','spo'):
-            f=f'{D}/noaa_obs/{gas}_{st}.txt'
-            if not os.path.exists(f) or os.path.getsize(f)<5000: continue
-            hdr={}; fields=None; pts=[]
-            for line in open(f):
-                if line.startswith('#'):
-                    mm=re.match(r'# (site_name|site_latitude|site_longitude|site_elevation) : (.*)',line.strip())
-                    if mm: hdr[mm.group(1)]=mm.group(2)
-                    continue
-                p=line.split()
-                if fields is None: fields=p; continue
-                d=dict(zip(fields,p))
-                try: y,mo,v=int(d['year']),int(d['month']),float(d['value'])
-                except Exception: continue
-                if not d.get('qcflag','...').startswith('.') or v<=-999: continue
-                if (gas=='co2' and 300<v<600 or gas=='ch4' and 1500<v<2500) and y>=2015: pts.append((y,mo,round(v,2)))
-            if len(pts)<24: continue
-            nm=hdr.get('site_name','').replace(' Atmospheric Baseline Observatory','').replace('Observatory','').strip(); nm={'Barrow':'Utqiaġvik (Barrow)','Tutuila':'American Samoa (Tutuila)'}.get(nm,nm)
-            so=obs.setdefault(st.upper(),dict(id=st.upper(),net='NOAAobs',name=nm,country='United States' if st in ('brw','mlo','mko') else 'American Samoa' if st=='smo' else 'Antarctica',lat=float(hdr['site_latitude']),lon=float(hdr['site_longitude']),elev=float(hdr['site_elevation']),measurement='Continuous in-situ analyser (NOAA GML baseline observatory)',vars={}))
-            so['vars'][gas]=metrics(pts)
-    for st,so in obs.items():
-        d=so['vars'].get('co2'); add=nrt_monthly(f'{D}/noaa_obs/nrt_co2_{st}.txt',tuple(d['series'][-1][:2])) if d else []
-        if add: d.update(metrics([tuple(x) for x in d['series']]+add)); d['prelimFrom']=f"{add[0][0]}-{add[0][1]:02d}"; d['prelimSrc']='nrt'
+            f=f'{D}/noaa_obs/{gas}_{st}.txt'; hdr={}; fields=None; pts=[]
+            if os.path.exists(f) and os.path.getsize(f)>=5000:
+                for line in open(f):
+                    if line.startswith('#'):
+                        mm=re.match(r'# (site_name|site_latitude|site_longitude|site_elevation) : (.*)',line.strip())
+                        if mm: hdr[mm.group(1)]=mm.group(2)
+                        continue
+                    p=line.split()
+                    if fields is None: fields=p; continue
+                    d=dict(zip(fields,p))
+                    try: y,mo,v=int(d['year']),int(d['month']),float(d['value'])
+                    except Exception: continue
+                    if not d.get('qcflag','...').startswith('.') or v<=-999: continue
+                    if (gas=='co2' and 300<v<600 or gas=='ch4' and 1500<v<2500) and y>=2015: pts.append((y,mo,round(v,2)))
+            # preliminary months from NOAA's near-real-time hourly files (CO2 and CH4) after the official release
+            add=nrt_monthly(f'{D}/noaa_obs/nrt_{gas}_{st.upper()}.txt',tuple(pts[-1][:2]) if pts else (0,0))
+            if len(pts)+len(add)<(10 if add else 24): continue
+            so=obs.get(st.upper())
+            if so is None:
+                if not hdr: continue
+                nm=hdr.get('site_name','').replace(' Atmospheric Baseline Observatory','').replace('Observatory','').strip(); nm={'Barrow':'Utqiaġvik (Barrow)','Tutuila':'American Samoa (Tutuila)'}.get(nm,nm)
+                so=obs.setdefault(st.upper(),dict(id=st.upper(),net='NOAAobs',name=nm,country='United States' if st in ('brw','mlo','mko') else 'American Samoa' if st=='smo' else 'Antarctica',lat=float(hdr['site_latitude']),lon=float(hdr['site_longitude']),elev=float(hdr['site_elevation']),measurement='Continuous in-situ analyser (NOAA GML baseline observatory)',vars={}))
+            so['vars'][gas]=metrics(pts+add)
+            if add: so['vars'][gas]['prelimFrom']=f"{add[0][0]}-{add[0][1]:02d}"; so['vars'][gas]['prelimSrc']='nrt'
     if 'MLO' in obs and 'co2' in obs['MLO']['vars'] and not obs['MLO']['vars']['co2'].get('prelimFrom') and os.path.exists(f'{D}/co2_mm_mlo.csv'):
         d=obs['MLO']['vars']['co2']; last=tuple(d['series'][-1][:2]); add=[]
         for line in open(f'{D}/co2_mm_mlo.csv'):
